@@ -3,6 +3,14 @@
   "version": "0.2.0",
   "description": "Qwen Cloud Token Plan quota card for DeepSeek Harness: official monthly quota, personal daily limit, pace-versus-plan warning and reset countdown.",
   "license": "MIT",
+  "homepage": "https://github.com/A-KASHIN/dsh-qwen-quota#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/A-KASHIN/dsh-qwen-quota.git"
+  },
+  "bugs": {
+    "url": "https://github.com/A-KASHIN/dsh-qwen-quota/issues"
+  },
   "type": "module",
   "exports": {
     ".": "./index.js",
