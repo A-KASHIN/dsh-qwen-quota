@@ -12,7 +12,7 @@ It shows the official monthly quota figures from qwencloud.com and compares them
 - **Day** — your daily limit as a percentage of the monthly quota, next to today's actual spend (credits and a day bar). The limit is editable right in the card.
 - **Pace** — plan versus actual over the quota cycle: "daily limit × elapsed days". When you run ahead, the card warns and forecasts the end of the cycle; a "will run out" badge appears if the projection exceeds 100%.
 - **Countdown** — one counter to the monthly quota reset (days / hours / minutes).
-- **Notifications** — a browser notification on overspending, at most once per kind per day; a 🔔 button asks for permission.
+- **Notifications** — a browser notification on overspending, at most once per kind per day. The 🔔/🔕 button in the card toggles notifications; it asks for the browser permission while undecided and explains the block when the browser denies notifications.
 - A badge when subscription auto-renew is off.
 - **Language** — an RU/EN button switches the card between Russian and English; the choice is stored in the browser, the default follows the browser language.
 - Errors are shown in place (no cookie / cookie rejected / network failure / unparsable response); the last good numbers are kept and marked stale.

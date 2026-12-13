@@ -33,6 +33,8 @@ window.__ModuleLoader__.load({
         expiresIn: 'подписка до',
         notifyEnable: 'включить уведомления',
         notifyTitle: 'Qwen: перерасход квоты',
+        notifyDisable: 'выключить уведомления',
+        notifyBlocked: 'Уведомления заблокированы в настройках браузера',
         perDay: '%/день',
         langSwitch: 'English version',
       },
@@ -61,6 +63,8 @@ window.__ModuleLoader__.load({
         expiresIn: 'subscription until',
         notifyEnable: 'enable notifications',
         notifyTitle: 'Qwen: quota overspending',
+        notifyDisable: 'disable notifications',
+        notifyBlocked: 'Notifications are blocked in the browser settings',
         perDay: '%/day',
         langSwitch: 'Русская версия',
       },
@@ -287,14 +291,53 @@ window.__ModuleLoader__.load({
         }
       }, [snapshot, t])
 
-      const askPermission = useCallback(async () => {
-        try {
-          const result = await window.Notification.requestPermission()
+      // The bell button manages notifications: it asks for the browser
+      // permission while undecided, toggles the notify config once granted,
+      // and explains the block when the browser denies notifications.
+      const toggleNotify = useCallback(async () => {
+        const enabled = snapshot?.config?.notify !== false
+        if (permission === 'default') {
+          let result = 'denied'
+          try {
+            result = await window.Notification.requestPermission()
+          } catch {
+            result = 'denied'
+          }
           setPermission(result)
-        } catch {
-          setPermission('denied')
+          if (result !== 'granted') {
+            if (result === 'denied') setError(t.notifyBlocked)
+            return
+          }
+          if (enabled) return
         }
-      }, [])
+        if (permission === 'denied') {
+          setError(t.notifyBlocked)
+          return
+        }
+        const next = !enabled
+        setBusy(true)
+        try {
+          const response = await fetch('/qwen-quota/notify', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ notify: next }),
+          })
+          const data = await response.json().catch(() => null)
+          if (!response.ok || data?.ok !== true) {
+            setError(data?.error ?? `HTTP ${response.status}`)
+            return
+          }
+          setError(null)
+          // The config write restarts the plugin; give it a moment, then reload.
+          await new Promise(resolve => setTimeout(resolve, 1500))
+          await load()
+        } catch (cause) {
+          setError(String(cause?.message ?? cause))
+        } finally {
+          setBusy(false)
+        }
+      }, [snapshot?.config?.notify, permission, t, load])
 
       // The daily limit is the user's own setting, so it is editable in place
       // and saved through the plugin's config row rather than a YAML edit.
@@ -472,13 +515,18 @@ window.__ModuleLoader__.load({
             'span',
             { style: { display: 'inline-flex', gap: 4 } },
             h(LangButton, { lang, t, onSwitch: switchLang }),
-            permission === 'default' && view.snapshot.config?.notify !== false
-              ? h(
-                  'button',
-                  { type: 'button', style: S.button, onClick: askPermission, title: t.notifyEnable },
-                  '🔔',
-                )
-              : null,
+            h(
+              'button',
+              {
+                type: 'button',
+                style: { ...S.button, opacity: view.snapshot.config?.notify === false ? 0.5 : 0.85 },
+                onClick: toggleNotify,
+                disabled: busy,
+                title: view.snapshot.config?.notify === false ? t.notifyEnable : t.notifyDisable,
+                'aria-label': view.snapshot.config?.notify === false ? t.notifyEnable : t.notifyDisable,
+              },
+              view.snapshot.config?.notify === false ? '🔕' : '🔔',
+            ),
             h(
               'button',
               { type: 'button', style: S.button, onClick: refresh, disabled: busy, title: t.refresh },
@@ -486,6 +534,8 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+
+        error ? h('div', { style: { ...S.note, color: TONE.warn.text } }, error) : null,
 
         stale ? h('div', { style: { ...S.note, opacity: 0.55 } }, `${t.refresh}: ${new Date(view.snapshot.fetchedAt).toLocaleString(lang === 'en' ? 'en-US' : 'ru-RU')}`) : null,
       )

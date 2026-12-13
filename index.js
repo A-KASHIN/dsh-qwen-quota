@@ -538,6 +538,60 @@ export function apply(ctx, rawConfig) {
     }),
   )
 
+  disposers.push(
+    webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/notify`,
+      handler: async (req, res) => {
+        const reply = (status, payload) => {
+          res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify(payload))
+        }
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' })
+          res.end()
+          return
+        }
+        const chunks = []
+        let size = 0
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size > 8 * 1024) {
+            reply(413, { ok: false, error: 'payload too large' })
+            return
+          }
+          chunks.push(chunk)
+        }
+        let value
+        try {
+          value = JSON.parse(Buffer.concat(chunks).toString('utf8')).notify
+        } catch {
+          reply(400, { ok: false, error: 'invalid JSON body' })
+          return
+        }
+        if (typeof value !== 'boolean') {
+          reply(400, { ok: false, error: 'notify must be a boolean' })
+          return
+        }
+        // Same documented path as /limit: the editor validates and serializes
+        // the write into the plugin's own config row.
+        const entry = ctx.fiber?.entry
+        const editor = ctx.get('configEditor')
+        if (entry === undefined || editor === undefined) {
+          reply(409, { ok: false, error: 'configuration cannot be saved in this profile' })
+          return
+        }
+        try {
+          await editor.edit(entry, current => ({ ...current, notify: value }))
+        } catch (cause) {
+          reply(409, { ok: false, error: String(cause?.message ?? cause) })
+          return
+        }
+        reply(200, { ok: true, notify: value })
+      },
+    }),
+  )
+
   const timer = setInterval(
     () => {
       if (disposed) return
