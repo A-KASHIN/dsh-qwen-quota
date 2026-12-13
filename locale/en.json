@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Qwen Token Plan quota",
+    "description": "Shows the official monthly Qwen Cloud Token Plan quota with spent and remaining credits, your own daily percentage limit, a pace-versus-plan overspending warning, and a countdown to the monthly reset.",
+    "detail": "docs/DETAIL.md"
+  }
+}

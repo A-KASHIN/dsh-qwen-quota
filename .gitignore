@@ -1,0 +1,9 @@
+node_modules/
+
+# Internal project memory — not for publication
+decisions.md
+docs/TZ.md
+
+# Local secrets must never be committed
+cookie.txt
+*.local.*
