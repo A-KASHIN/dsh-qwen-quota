@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
         notifyDisable: 'выключить уведомления',
         notifyBlocked: 'Уведомления заблокированы в настройках браузера',
         perDay: '%/день',
+        runway: 'Хватит на',
+        daysUnit: 'дн.',
         langSwitch: 'English version',
       },
       en: {
@@ -66,6 +68,8 @@ window.__ModuleLoader__.load({
         notifyDisable: 'disable notifications',
         notifyBlocked: 'Notifications are blocked in the browser settings',
         perDay: '%/day',
+        runway: 'Lasts',
+        daysUnit: 'days',
         langSwitch: 'Русская версия',
       },
     }
@@ -413,7 +417,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const { month, plan, daily, pace } = view.snapshot
+      const { month, plan, daily, pace, runway } = view.snapshot
       const warnPct = view.snapshot.config?.warnPct ?? 70
       const critPct = view.snapshot.config?.critPct ?? 90
       const monthTone = toneOf(month.usedPct, warnPct, critPct)
@@ -497,6 +501,10 @@ window.__ModuleLoader__.load({
                   : null,
               ),
             )
+          : null,
+
+        runway
+          ? h('div', { style: S.note, 'data-qwen-runway': runway.days }, `${t.runway} ${runway.days} ${t.daysUnit}`)
           : null,
 
         pace && pace.overPace

@@ -11,6 +11,7 @@ It shows the official monthly quota figures from qwencloud.com and compares them
 - **Month** — the official monthly cycle: used percent, used / remaining credits. Colours: green below 70%, amber from 70%, red from 90% (thresholds are configurable).
 - **Day** — your daily limit as a percentage of the monthly quota, next to today's actual spend (credits and a day bar). The limit is editable right in the card.
 - **Pace** — plan versus actual over the quota cycle: "daily limit × elapsed days". When you run ahead, the card warns and forecasts the end of the cycle; a "will run out" badge appears if the projection exceeds 100%.
+- **Runway** — how many whole days the remaining credits last at your daily limit: remaining ÷ (daily limit % × monthly total), rounded down. Shown as "Lasts N days"; hidden when the daily limit is zero.
 - **Countdown** — one counter to the monthly quota reset (days / hours / minutes).
 - **Notifications** — a browser notification on overspending, at most once per kind per day. The 🔔/🔕 button in the card toggles notifications; it asks for the browser permission while undecided and explains the block when the browser denies notifications.
 - A badge when subscription auto-renew is off.
@@ -117,9 +118,10 @@ The card language (RU/EN) is a per-browser UI choice, independent of the `langua
 
 ```sh
 node test/pacing.test.mjs
+node test/runway.test.mjs
 ```
 
-6 pacing cases, including "3%/day × 5 days versus 20% spent" and a long subscription term versus the 30-day quota cycle. The samples in `fixtures/` are synthetic gateway responses (not real account data).
+6 pacing cases, including "3%/day × 5 days versus 20% spent" and a long subscription term versus the 30-day quota cycle; 7 runway cases (floor rounding, zero limit, empty remainder, missing data). The samples in `fixtures/` are synthetic gateway responses (not real account data).
 
 ## Layout
 
@@ -133,5 +135,5 @@ locale/ru.json     Russian locale (meta + interface)
 locale/en.json     English locale
 docs/DETAIL.md     the plugin detail page in Plugin Manager
 fixtures/          synthetic API response samples
-test/              pacing regression
+test/              pacing and runway regressions
 ```

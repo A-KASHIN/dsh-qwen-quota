@@ -7,6 +7,7 @@ A sidebar card for a qwencloud.com **Token Plan (individual)** subscription.
 - **Month** — the official monthly window: used percent, used / total credits and what is left, coloured green below 70%, amber from 70% and red from 90%.
 - **Day** — your own daily limit expressed as a percentage of the monthly quota, next to how much of that limit today actually used. The percentage you set is always visible, together with both the credit amount and the day bar.
 - **Pace** — plan versus actual over the subscription cycle. With a 3% daily limit and 5 elapsed days the plan is 15%; if the month already shows 20% the card reports the overspending and forecasts where the cycle ends.
+- **Runway** — how many whole days the remaining credits last at your own daily limit: `remaining credits ÷ (daily limit % × monthly total)`, rounded down. Shown as "Lasts N days" (ru: "Хватит на N дн."); hidden when no daily limit is set.
 - **Desktop alert** — when spending runs ahead of plan, or the forecast says the cycle will not last, the browser shows one notification per kind per day. The bell button in the card toggles notifications on and off; while the browser permission is undecided it asks for it, and when the browser blocks notifications the card explains that.
 - **Countdown** — one counter to the monthly reset, in days, hours and minutes.
 - A badge appears when auto-renew is off.

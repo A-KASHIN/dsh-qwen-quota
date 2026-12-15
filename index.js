@@ -228,6 +228,23 @@ function parseQuotaConfig(payload) {
 }
 
 /**
+ * How many WHOLE days the remaining credits last at the user's own daily
+ * limit. Floored on purpose: the card must never promise a day the quota
+ * cannot cover.
+ *
+ * @param {object} input - remaining credits, monthly total, daily limit in percent.
+ * @returns {{days: number, dailyLimitCredits: number}|null}
+ */
+export function computeRunway({ remainingCredits, totalCredits, dailyLimitPct }) {
+  if (!Number.isFinite(remainingCredits) || remainingCredits < 0) return null
+  if (!Number.isFinite(totalCredits) || totalCredits <= 0) return null
+  if (!Number.isFinite(dailyLimitPct) || dailyLimitPct <= 0) return null
+  const dailyLimitCredits = (totalCredits * dailyLimitPct) / 100
+  if (!(dailyLimitCredits > 0)) return null
+  return { days: Math.floor(remainingCredits / dailyLimitCredits), dailyLimitCredits }
+}
+
+/**
  * Plan-versus-actual over the MONTHLY QUOTA cycle, not the subscription term:
  * a paid term can span several quota cycles, and only the quota cycle makes
  * "daily limit × elapsed days" a meaningful plan.
@@ -277,6 +294,7 @@ function buildSnapshot(state, config) {
     plan,
     quotaConfig,
     daily: null,
+    runway: null,
     pace: null,
   }
   if (month === null) return snapshot
@@ -310,6 +328,13 @@ function buildSnapshot(state, config) {
     // ledger unreadable: keep the "no local data" state
   }
   snapshot.daily = daily
+
+  // Remaining credits at the user's own daily limit, in whole days.
+  snapshot.runway = computeRunway({
+    remainingCredits: month.remainingCredits,
+    totalCredits: month.totalCredits,
+    dailyLimitPct: limitPct,
+  })
 
   // Pacing uses the monthly quota cycle; the subscription term only marks the
   // real start of a cycle that begins after the term started.
