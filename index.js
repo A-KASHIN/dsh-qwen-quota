@@ -1,23 +1,24 @@
 /**
- * Qwen Token Plan quota card — Host half.
+ * Qwen Token Plan quota card — Host half (standalone).
  *
  * Reads the official Qwen Cloud token-plan quota over the console gateway
- * (`<region>-cs-data.qwencloud.com`), combines it with the local daily spend
- * recorded by dsh-cost-meter, and serves one JSON snapshot to the Client half
- * over a loopback-only named route.
+ * (`<region>-cs-data.qwencloud.com`) and keeps its own per-day usage store:
+ * every refresh observes the official month used-credits figure, and the
+ * difference between samples is split over the days it spans. No external
+ * ledger, no token price table.
  *
  * The session cookie lives in the credentials store when available and in
- * `$DSH_HOME/storages/qwen-quota/cookie.txt` otherwise. It is never written to
- * plugin configuration, so it never reaches the browser.
+ * `$DSH_HOME/storages/qwen-quota/cookie.txt` otherwise. It is never written
+ * to plugin configuration, so it never reaches the browser.
  */
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export const inject = ['webServer']
 
 const CREDENTIAL_KEY = 'QWENCLOUD_COOKIE'
-const CHANNEL_PREFIXES = ['qwen-token-plan-individual:', 'qwen-token-plan:', 'qwen:']
+const LEGACY_CREDENTIAL_KEY = 'QWENCLOUD_COOKIE_V2'
 const ROUTE_BASE = '/qwen-quota'
 const DAY_MS = 86_400_000
 
@@ -29,12 +30,17 @@ const DEFAULTS = {
   critPct: 90,
   refreshMinutes: 15,
   notify: true,
+  displayMode: 'full',
+  uiLanguage: 'auto',
 }
 
 const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh')
 const storageDir = () => join(dshHome(), 'storages', 'qwen-quota')
 const cookiePath = () => join(storageDir(), 'cookie.txt')
-const ledgerPath = () => join(dshHome(), 'storages', 'cost-meter', 'ledger.json')
+const usagePath = () => join(storageDir(), 'usage.json')
+const legacyStorageDir = () => join(dshHome(), 'storages', 'qwen-quota-v2')
+const legacyCookiePath = () => join(legacyStorageDir(), 'cookie.txt')
+const legacyUsagePath = () => join(legacyStorageDir(), 'usage.json')
 
 const num = value => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value))
@@ -71,30 +77,9 @@ function localDayKey(date = new Date()) {
   return `${y}-${m}-${d}`
 }
 
-const isChannelKey = key => CHANNEL_PREFIXES.some(prefix => key.startsWith(prefix))
-
-/** Sum the recorded USD cost of the Qwen channel for the days matching `accept(dateKey)`. */
-function sumChannelCost(days, accept) {
-  let total = 0
-  let found = false
-  for (const [dateKey, day] of Object.entries(days ?? {})) {
-    if (!accept(dateKey)) continue
-    const byProviderModel = day?.byProviderModel
-    if (!byProviderModel || typeof byProviderModel !== 'object') continue
-    for (const [key, bucket] of Object.entries(byProviderModel)) {
-      if (!isChannelKey(key)) continue
-      const cost = num(bucket?.cost)
-      if (cost === null) continue
-      total += cost
-      found = true
-    }
-  }
-  return { total, found }
-}
-
-function readCookieFromFile() {
+function readFileTrimmed(file) {
   try {
-    return readFileSync(cookiePath(), 'utf8').trim()
+    return readFileSync(file, 'utf8').trim()
   } catch {
     return ''
   }
@@ -103,14 +88,18 @@ function readCookieFromFile() {
 async function readCookie(ctx) {
   const credentials = ctx.get('credentials')
   if (credentials !== undefined) {
-    try {
-      const hit = await credentials.resolve(CREDENTIAL_KEY)
-      if (typeof hit?.value === 'string' && hit.value.trim() !== '') return hit.value.trim()
-    } catch {
-      // fall through to the file store
+    // Own key first; the v1 plugin's key is read as a migration fallback so an
+    // existing installation keeps working without re-pasting the cookie.
+    for (const key of [CREDENTIAL_KEY, LEGACY_CREDENTIAL_KEY]) {
+      try {
+        const hit = await credentials.resolve(key)
+        if (typeof hit?.value === 'string' && hit.value.trim() !== '') return hit.value.trim()
+      } catch {
+        // try the next key / file
+      }
     }
   }
-  return readCookieFromFile()
+  return readFileTrimmed(cookiePath()) || readFileTrimmed(legacyCookiePath())
 }
 
 async function writeCookie(ctx, value) {
@@ -127,6 +116,127 @@ async function writeCookie(ctx, value) {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, value, { encoding: 'utf8', mode: 0o600 })
   return 'file'
+}
+
+async function clearCookie(ctx) {
+  const credentials = ctx.get('credentials')
+  if (credentials !== undefined) {
+    for (const key of [CREDENTIAL_KEY, LEGACY_CREDENTIAL_KEY]) {
+      try {
+        await credentials.unset(key)
+      } catch {
+        // already absent
+      }
+    }
+  }
+  try {
+    writeFileSync(cookiePath(), '', { encoding: 'utf8' })
+  } catch {
+    // the file store may not exist
+  }
+}
+
+function readUsageState() {
+  // The canonical store is storages/qwen-quota/usage.json. The v2 development
+  // copy kept it under storages/qwen-quota-v2/usage.json; read that as a
+  // migration fallback so its accumulated daily figure survives the rename.
+  for (const file of [usagePath(), legacyUsagePath()]) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object' && parsed.days && typeof parsed.days === 'object') return parsed
+    } catch {
+      // try the next location
+    }
+  }
+  return null
+}
+
+function writeUsageState(state) {
+  try {
+    mkdirSync(dirname(usagePath()), { recursive: true })
+    const temp = `${usagePath()}.tmp-${process.pid}`
+    writeFileSync(temp, JSON.stringify(state), 'utf8')
+    renameSync(temp, usagePath())
+  } catch {
+    // keep the in-memory state usable even when the store cannot be written
+  }
+}
+
+/** Split `delta` over the local calendar days overlapped by [startMs, endMs]. */
+function splitAcrossDays(startMs, endMs, delta) {
+  const shares = {}
+  if (!(endMs > startMs)) {
+    const key = localDayKey(new Date(endMs))
+    shares[key] = delta
+    return shares
+  }
+  const total = endMs - startMs
+  let cursor = startMs
+  while (cursor < endMs) {
+    const date = new Date(cursor)
+    const nextMidnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime()
+    const segmentEnd = Math.min(endMs, nextMidnight)
+    const key = localDayKey(date)
+    shares[key] = (shares[key] ?? 0) + (delta * (segmentEnd - cursor)) / total
+    cursor = segmentEnd
+  }
+  return shares
+}
+
+/** Today's recorded credits, or null when we have not sampled today at all. */
+export function dailyUsedFromState(usageState, nowMs) {
+  const today = localDayKey(new Date(nowMs))
+  const recorded = num(usageState?.days?.[today])
+  if (recorded !== null) return recorded
+  const lastSampleMs = num(usageState?.lastSampleMs)
+  if (lastSampleMs !== null && localDayKey(new Date(lastSampleMs)) === today) return 0
+  return null
+}
+
+/**
+ * Fold one observed official used-credits sample into the per-day usage store.
+ *
+ * The official month counter only grows within a quota cycle, so the
+ * difference between two samples is the credits spent in between. That
+ * difference is split across the local days the interval overlaps, in
+ * proportion to the time spent in each day. The first sample, a changed cycle
+ * (`resetMs`), and an official counter going backwards (a reset) only reset
+ * the baseline: no credits are invented.
+ *
+ * @param {object|null} previous - stored state, or null on the first sample.
+ * @param {{usedCredits:number, resetMs:number|null, nowMs:number}} sample
+ * @returns {{state:object|null, added:number}}
+ */
+export function applyUsageSample(previous, { usedCredits, resetMs, nowMs }) {
+  const used = num(usedCredits)
+  const now = num(nowMs)
+  const cycle = num(resetMs)
+  if (used === null || now === null) return { state: previous ?? null, added: 0 }
+
+  const previousUsed = num(previous?.lastUsedCredits)
+  const cycleChanged = Boolean(previous) && previous.cycleResetMs !== cycle
+  const decreased = previousUsed !== null && used + 1e-9 < previousUsed
+  if (!previous || previousUsed === null || cycleChanged || decreased) {
+    return {
+      state: { version: 1, cycleResetMs: cycle, lastUsedCredits: used, lastSampleMs: now, days: {} },
+      added: 0,
+    }
+  }
+
+  const delta = used - previousUsed
+  const lastSampleMs = num(previous.lastSampleMs) ?? now
+  if (!(delta > 0)) {
+    return { state: { ...previous, lastUsedCredits: used, lastSampleMs: now }, added: 0 }
+  }
+  const shares = splitAcrossDays(lastSampleMs, now, delta)
+  const days = { ...(previous.days ?? {}) }
+  for (const [key, share] of Object.entries(shares)) {
+    days[key] = Math.round(((num(days[key]) ?? 0) + share) * 1e6) / 1e6
+  }
+  return {
+    state: { version: 1, cycleResetMs: cycle, lastUsedCredits: used, lastSampleMs: now, days },
+    added: delta,
+  }
 }
 
 function buildCornerstone(region) {
@@ -275,7 +385,7 @@ export function computePace({ monthUsedPct, resetMs, planStartMs, planEndMs, now
   }
 }
 
-function buildSnapshot(state, config) {
+function buildSnapshot(state, config, usageState, nowMs) {
   const { month, plan, quotaConfig, cookieConfigured, fetchedAt, error } = state
   const snapshot = {
     ok: error === null,
@@ -289,6 +399,8 @@ function buildSnapshot(state, config) {
       critPct: config.critPct,
       refreshMinutes: config.refreshMinutes,
       notify: config.notify !== false,
+      displayMode: config.displayMode === 'compact' ? 'compact' : 'full',
+      uiLanguage: ['auto', 'ru', 'en'].includes(config.uiLanguage) ? config.uiLanguage : 'auto',
     },
     month,
     plan,
@@ -302,32 +414,16 @@ function buildSnapshot(state, config) {
   const limitPct = config.dailyLimitPct
   const limitCredits = month.totalCredits !== null ? (limitPct / 100) * month.totalCredits : null
 
-  // Local daily fact: the channel's recorded USD cost today, scaled by the
-  // Credits-per-dollar ratio implied by the subscription period so far.
-  let daily = { limitPct, limitCredits, usedCredits: null, usedUsd: null, creditsPerUsd: null, source: 'none' }
-  try {
-    if (existsSync(ledgerPath())) {
-      const ledger = JSON.parse(readFileSync(ledgerPath(), 'utf8'))
-      const days = ledger?.days ?? {}
-      const today = localDayKey()
-      const startKey = plan?.startMs ? localDayKey(new Date(plan.startMs)) : null
-      const todayCost = sumChannelCost(days, date => date === today)
-      const periodCost = startKey ? sumChannelCost(days, date => date >= startKey && date <= today) : todayCost
-      let creditsPerUsd = null
-      if (month.usedCredits !== null && periodCost.total > 0) creditsPerUsd = month.usedCredits / periodCost.total
-      daily = {
-        limitPct,
-        limitCredits,
-        usedCredits: creditsPerUsd !== null ? todayCost.total * creditsPerUsd : null,
-        usedUsd: todayCost.found ? todayCost.total : null,
-        creditsPerUsd,
-        source: todayCost.found ? 'ledger' : 'none',
-      }
-    }
-  } catch {
-    // ledger unreadable: keep the "no local data" state
+  // Own daily fact: the credits recorded in our usage store for today. The
+  // store exists only once the plugin has sampled the official month counter;
+  // before that there is no local figure and the card says so.
+  const usedCredits = dailyUsedFromState(usageState, nowMs)
+  snapshot.daily = {
+    limitPct,
+    limitCredits,
+    usedCredits,
+    source: usedCredits === null ? 'none' : 'self',
   }
-  snapshot.daily = daily
 
   // Remaining credits at the user's own daily limit, in whole days.
   snapshot.runway = computeRunway({
@@ -343,7 +439,7 @@ function buildSnapshot(state, config) {
     resetMs: month.resetMs,
     planStartMs: plan?.startMs ?? null,
     planEndMs: plan?.endMs ?? null,
-    nowMs: Date.now(),
+    nowMs,
     dailyLimitPct: limitPct,
   })
   return snapshot
@@ -361,6 +457,7 @@ export function apply(ctx, rawConfig) {
   const log = (...args) => ctx.logger?.('qwen-quota')?.info?.(...args)
 
   const state = { month: null, plan: null, quotaConfig: null, cookieConfigured: false, fetchedAt: 0, error: null }
+  let usage = readUsageState()
   let inFlight = null
   let disposed = false
 
@@ -378,6 +475,17 @@ export function apply(ctx, rawConfig) {
         api: 'zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage',
       })
       state.month = parseUsage(usagePayload)
+
+      // Fold this official sample into the standalone per-day usage store.
+      const sampled = applyUsageSample(usage, {
+        usedCredits: state.month.usedCredits,
+        resetMs: state.month.resetMs,
+        nowMs: Date.now(),
+      })
+      if (sampled.state !== usage) {
+        usage = sampled.state
+        if (usage !== null) writeUsageState(usage)
+      }
 
       // Subscription and quota-config are optional: a failure must not void the
       // monthly window that already answered.
@@ -419,7 +527,11 @@ export function apply(ctx, rawConfig) {
         critPct: clamp(Number(config.critPct) || DEFAULTS.critPct, 1, 100),
         refreshMinutes: clamp(Number(config.refreshMinutes) || DEFAULTS.refreshMinutes, 1, 1440),
         notify: config.notify !== false,
+        displayMode: config.displayMode === 'compact' ? 'compact' : 'full',
+        uiLanguage: ['auto', 'ru', 'en'].includes(config.uiLanguage) ? config.uiLanguage : 'auto',
       },
+      usage,
+      Date.now(),
     )
   }
 
@@ -477,8 +589,17 @@ export function apply(ctx, rawConfig) {
       kind: 'exact',
       path: `${ROUTE_BASE}/cookie`,
       handler: async (req, res) => {
+        if (req.method === 'DELETE') {
+          await clearCookie(ctx)
+          state.cookieConfigured = false
+          state.error = 'no-cookie'
+          state.fetchedAt = 0
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ ok: true, snapshot: snapshot() }))
+          return
+        }
         if (req.method !== 'POST') {
-          res.writeHead(405, { allow: 'POST' })
+          res.writeHead(405, { allow: 'POST, DELETE' })
           res.end()
           return
         }
@@ -613,6 +734,109 @@ export function apply(ctx, rawConfig) {
           return
         }
         reply(200, { ok: true, notify: value })
+      },
+    }),
+  )
+
+  disposers.push(
+    webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/settings`,
+      handler: async (req, res) => {
+        const reply = (status, payload) => {
+          res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify(payload))
+        }
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' })
+          res.end()
+          return
+        }
+        const chunks = []
+        let size = 0
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size > 8 * 1024) {
+            reply(413, { ok: false, error: 'payload too large' })
+            return
+          }
+          chunks.push(chunk)
+        }
+        let input
+        try {
+          input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        } catch {
+          reply(400, { ok: false, error: 'invalid JSON body' })
+          return
+        }
+        if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+          reply(400, { ok: false, error: 'body must be an object' })
+          return
+        }
+        const patch = {}
+        const numberIn = (key, low, high) => {
+          if (input[key] === undefined) return true
+          const value = Number(input[key])
+          if (!Number.isFinite(value) || value < low || value > high) return false
+          patch[key] = value
+          return true
+        }
+        if (!numberIn('dailyLimitPct', 0, 100)) {
+          reply(400, { ok: false, error: 'dailyLimitPct must be between 0 and 100' })
+          return
+        }
+        if (!numberIn('warnPct', 1, 100) || !numberIn('critPct', 1, 100)) {
+          reply(400, { ok: false, error: 'warnPct and critPct must be between 1 and 100' })
+          return
+        }
+        if (!numberIn('refreshMinutes', 1, 1440)) {
+          reply(400, { ok: false, error: 'refreshMinutes must be between 1 and 1440' })
+          return
+        }
+        const nextWarn = patch.warnPct ?? Number(config.warnPct)
+        const nextCrit = patch.critPct ?? Number(config.critPct)
+        if (!(nextWarn < nextCrit)) {
+          reply(400, { ok: false, error: 'warnPct must be lower than critPct' })
+          return
+        }
+        if (input.notify !== undefined) {
+          if (typeof input.notify !== 'boolean') {
+            reply(400, { ok: false, error: 'notify must be a boolean' })
+            return
+          }
+          patch.notify = input.notify
+        }
+        if (input.displayMode !== undefined) {
+          if (input.displayMode !== 'full' && input.displayMode !== 'compact') {
+            reply(400, { ok: false, error: 'displayMode must be full or compact' })
+            return
+          }
+          patch.displayMode = input.displayMode
+        }
+        if (input.uiLanguage !== undefined) {
+          if (!['auto', 'ru', 'en'].includes(input.uiLanguage)) {
+            reply(400, { ok: false, error: 'uiLanguage must be auto, ru or en' })
+            return
+          }
+          patch.uiLanguage = input.uiLanguage
+        }
+        if (Object.keys(patch).length === 0) {
+          reply(400, { ok: false, error: 'no settings to save' })
+          return
+        }
+        const entry = ctx.fiber?.entry
+        const editor = ctx.get('configEditor')
+        if (entry === undefined || editor === undefined) {
+          reply(409, { ok: false, error: 'configuration cannot be saved in this profile' })
+          return
+        }
+        try {
+          await editor.edit(entry, current => ({ ...current, ...patch }))
+        } catch (cause) {
+          reply(409, { ok: false, error: String(cause?.message ?? cause) })
+          return
+        }
+        reply(200, { ok: true, saved: patch })
       },
     }),
   )
